@@ -335,7 +335,12 @@ function balloons(rgba, W, H, panels, opt) {
   });
   // where panels overlap, a balloon belongs to the panel that shows more of it, or else to the smaller panel
   const mine = (r, i) => !found.some((l, k) => k !== i && l.some(q => inter(q, r) > Math.min(area(q), area(r)) * 0.6 && (area(q) > area(r) * 1.05 || (area(q) > area(r) * 0.95 && (area(panels[k]) - area(panels[i]) || k - i) < 0))));
-  return found.map((l, i) => order(l.filter(r => mine(r, i)), !!(opt && opt.rtl)).map(r => [r[0] / W, r[1] / H, (r[2] + 1) / W, (r[3] + 1) / H].map(v => Math.round(v * 1e4) / 1e4)));
+  return found.map((l, i) => flow(l.filter(r => mine(r, i)), !!(opt && opt.rtl), Math.max(W, H) * 0.012).map(r => [r[0] / W, r[1] / H, (r[2] + 1) / W, (r[3] + 1) / H].map(v => Math.round(v * 1e4) / 1e4)));
+}
+function flow(l, rtl, gap) { // balloons that touch or nearly touch are one speech: read all of it before the next one
+  const sets = []; for (const r of l) { const hit = sets.filter(q => q.some(b => Math.max(b[0], r[0]) - Math.min(b[2], r[2]) < gap && Math.max(b[1], r[1]) - Math.min(b[3], r[3]) < gap)); for (const q of hit) sets.splice(sets.indexOf(q), 1); sets.push([r].concat(...hit)); }
+  const boxes = sets.map(q => Object.assign([Math.min(...q.map(b => b[0])), Math.min(...q.map(b => b[1])), Math.max(...q.map(b => b[2])), Math.max(...q.map(b => b[3]))], { q }));
+  return [].concat(...order(boxes, rtl).map(b => order(b.q, rtl)));
 }
 function talk(px, W, H, X0, Y0, X1, Y1, seen, stamp, st, id) {
   const TOL = 42, out = [], minA = W * H * 0.0008, long = Math.max(W, H);
