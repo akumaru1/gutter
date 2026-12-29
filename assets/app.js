@@ -34,13 +34,14 @@ async function checkUser() { // Codex accepts progress from guests too, so make 
 }
 
 // ---------- progress ----------
-// prog[pk] = {page, pi, fin, dirty, base, ts}. base = the page Codex had when we last agreed with it.
+// prog[pk] = {page, pi, fin, dirty, base, ts, due, hold}. base = the page Codex had when we last agreed with it.
+// due = read or unread, not saved in Codex yet. hold = a further page from another device: nothing is sent until the reader chooses.
 function setProgress(pk, page, pi, last) {
   const p = D.prog[pk] || (D.prog[pk] = { base: 0 }), moved = p.page !== page;
-  p.pi = pi; if (moved || (last && !p.fin)) { p.page = page; p.dirty = true; if (last) p.fin = true; p.ts = Date.now(); p.seq = (p.seq || 0) + 1; pushSoon(pk); }
+  p.pi = pi; if (moved || (last && !p.fin)) { p.page = page; p.dirty = true; if (last) p.fin = p.due = true; p.ts = Date.now(); p.seq = (p.seq || 0) + 1; pushSoon(pk); }
   keep('prog');
 }
-let pushT; function pushSoon(pk) { clearTimeout(pushT); pushT = setTimeout(() => syncOne(pk).catch(() => {}), 900); }
+let pushT; function pushSoon(pk) { clearTimeout(pushT); pushT = setTimeout(() => syncOne(pk).then(r => { if (r.ahead && window.Reader && Reader.pk === pk) Reader.further(r.ahead); }).catch(tellBlocked), 900); }
 const busy = {};
 async function syncOne(pk) { // returns the server page if another device is further
   if (busy[pk]) return busy[pk]; const run = async () => {
@@ -48,14 +49,29 @@ async function syncOne(pk) { // returns the server page if another device is fur
     if (m && cur.filename !== m.file) { D.prog[pk] && (D.prog[pk].dirty = false); keep('prog'); throw new Error('This comic changed in Codex.'); }
     const rs = cur.readState || { page: 0, finished: false }, sp = rs.page || 0, p = D.prog[pk]; let ahead = null;
     if (!p) { D.prog[pk] = { page: sp, pi: 0, fin: !!rs.finished, dirty: false, base: sp, ts: sp ? 1 : 0 }; keep('prog'); return { ahead, cur }; }
+    if (sp > p.page && (sp !== (p.base || 0) || p.hold !== undefined)) { // another device is further
+      if (window.Reader && Reader.pk === pk && Reader.shown) { if (p.hold !== sp) ahead = sp; p.hold = p.base = sp; keep('prog'); return { ahead, cur }; }
+      if (p.dirty) { p.page = p.base = sp; p.pi = 0; p.fin = p.fin || !!rs.finished; p.dirty = p.due === true && !rs.finished; delete p.hold; delete p.unread; if (!p.dirty) delete p.due; keep('prog'); if (!p.dirty) return { ahead, cur }; }
+    }
+    delete p.hold;
     if (!p.dirty) { if (sp !== p.page) { p.page = sp; p.pi = 0; } p.fin = !!rs.finished; p.base = sp; keep('prog'); return { ahead, cur }; }
-    if (sp !== (p.base || 0) && sp > p.page) { ahead = sp; p.base = sp; p.ahead = sp; if (!(window.Reader && Reader.pk === pk)) { p.page = sp; p.pi = 0; p.fin = p.fin || !!rs.finished; p.dirty = false; } keep('prog'); return { ahead, cur }; }
-    const seq = p.seq, body = { page: p.page }; if (p.fin && p.page >= cur.maxPage) body.finished = true; else if (p.unread) body.finished = false;
-    await api('/comics/' + pk + '/read-state', 'PATCH', body); p.base = body.page; if (p.seq === seq) { p.dirty = false; delete p.unread; } else pushSoon(pk);
-    S.syncedAt = Date.now(); keep('prog'); return { ahead, cur };
+    await push(pk, cur.maxPage); return { ahead, cur };
   };
   busy[pk] = run().finally(() => { delete busy[pk]; }); return busy[pk];
 }
+// Codex answers 200 but saves nothing for a comic outside the filter or search left on in its web page. So read it back, and send the page by a way that ignores filters.
+async function push(pk, max) {
+  const p = D.prog[pk], seq = p.seq, page = p.page, fin = p.due !== undefined ? p.due : p.fin && page >= max ? true : p.unread ? false : undefined;
+  const send = async () => { await api('/comics/' + pk + '/read-state', 'PATCH', fin === undefined ? { page } : { page, finished: fin }); return check(); };
+  const check = async () => { const c = (await api('/reader/comics/' + pk)).books.current, r = c.readState || {}; max = c.maxPage; return { page: (r.page || 0) === page, all: (r.page || 0) === page && (fin === undefined || !!r.finished === fin) }; };
+  let r = await send();
+  if (!r.page) { await native('http', 'PUT', '/opds/v2.0/comics/' + pk + '/position', JSON.stringify({ progression: max ? page / max : 0 })); r = fin === undefined ? await check() : await send(); }
+  if (r.page) p.base = page; keep('prog');
+  if (!r.all) throw Object.assign(new Error('Codex did not save this because a filter or search is on there. Clear it in Codex, then sync again.'), { blocked: true });
+  if (p.seq === seq) { p.dirty = false; delete p.unread; delete p.due; } else pushSoon(pk);
+  S.syncedAt = Date.now(); keep('prog');
+}
+let told = false; function tellBlocked(e) { if (e.blocked && !told) { told = true; toast(e.message, '', null, 6000); } }
 let syncing = false;
 async function syncAll(show) {
   if (syncing) return; syncing = true; let n = 0, err = '';
@@ -101,8 +117,7 @@ function comicMenu(m) {
     !b || b.state === 'stopped' ? act(b ? 'Continue download' : 'Download to this phone', () => startDownload([m])) : '',
     act(p.fin ? 'Mark as unread' : 'Mark as read', () => mark(m, !p.fin)), b ? act(b.state === 'done' ? 'Remove download' : 'Cancel download', async () => { await native('remove', m.pk); delete books[m.pk]; render(); }, 'red') : ''].filter(Boolean), b ? dlText(m.pk) : '');
 }
-function mark(m, read) { const p = D.prog[m.pk] || (D.prog[m.pk] = { base: 0 }); p.fin = read; p.page = read ? m.count - 1 : 0; p.pi = 0; p.dirty = true; p.unread = !read; p.base = p.base || 0; p.ts = read ? 1 : 0; p.seq = (p.seq || 0) + 1; p.force = true; keep('prog'); forcePush(m.pk).catch(() => {}); render(); }
-async function forcePush(pk) { const p = D.prog[pk]; await checkUser(); const seq = p.seq; await api('/comics/' + pk + '/read-state', 'PATCH', { page: p.page, finished: p.fin }); p.base = p.page; if (p.seq === seq) { p.dirty = false; delete p.unread; } keep('prog'); }
+function mark(m, read) { const p = D.prog[m.pk] || (D.prog[m.pk] = { base: 0 }); p.fin = read; p.page = read ? m.count - 1 : 0; p.pi = 0; p.dirty = true; p.due = read; delete p.unread; delete p.hold; p.base = p.base || 0; p.ts = read ? 1 : 0; p.seq = (p.seq || 0) + 1; flush('prog'); checkUser().then(() => push(m.pk)).catch(e => { told = false; tellBlocked(e); }); render(); }
 
 function banner() {
   document.querySelectorAll('.banner').forEach(b => b.remove()); if (S.tab === 'login') return; let b; const n = waiting();

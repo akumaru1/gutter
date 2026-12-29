@@ -11,7 +11,7 @@ Android comic reader for a self-hosted [Codex](https://github.com/ajslater/codex
 - Pinch and double tap zoom, page viewer, page slider, volume buttons
 - Panel editor: resize, merge, split, add, remove, reorder, restore
 - Pages the detector is not sure about stay as a full page
-- Downloads for offline reading, and two-way progress sync with Codex
+- Downloads for offline reading, and two-way progress sync with Codex. If another device is further in the comic you have open, the app asks before it replaces that page
 
 ## How it is built
 
@@ -47,6 +47,7 @@ This creates `Gutter.apk`. To update an installed app, build with the same `gutt
 
 ## Known limits
 
+- While a filter or search is left on in Codex, Codex can refuse to mark other comics as read or unread. The page itself still syncs, and the app sends the rest once the filter is cleared.
 - Panel detection is weaker on overlapping panels and can be wrong. Fix those pages in the panel editor.
 - Speech balloons are found by their lettering. White balloons and boxed captions work best. Dark or oddly shaped ones can be missed.
 - No iPad or PC version.
