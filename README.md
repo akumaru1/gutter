@@ -11,6 +11,7 @@ Android comic reader for a self-hosted [Codex](https://github.com/ajslater/codex
 - Pinch and double tap zoom, page viewer, page slider, volume buttons
 - Panel editor: resize, merge, split, add, remove, reorder, restore
 - Pages the detector is not sure about stay as a full page
+- Two addresses for the same Codex server, such as home and outside, switched with one tap on the Account page
 - Downloads for offline reading, and two-way progress sync with Codex. If another device is further in the comic you have open, the app asks before it replaces that page
 
 ## How it is built
