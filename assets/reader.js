@@ -45,18 +45,19 @@ const Reader = window.Reader = (() => {
     const t = talk.get(n); if (!t || t.sign !== sign(n)) return [];
     const r = rect(), s = whole(r).s; return !small() ? [] : stops((t.b[Math.min(pi, t.b.length - 1)] || []).filter(b => closeUp(b).s > s * 1.15), s * 1.15);
   }
-  function stops(bs, min) { // one view for balloons that can be read together, so it only moves when the next one is not clearly seen
-    const out = [], im = cur(), v = view(); let g = null;
-    for (const b of bs) {
-      const own = closeUp(b);
-      if (g) {
-        const u = [Math.min(g.r[0], b[0]), Math.min(g.r[1], b[1]), Math.max(g.r[2], b[2]), Math.max(g.r[3], b[3])], c = g.cam, hw = v.w / 2 / c.s, hh = v.h / 2 / c.s;
-        const seen = b[0] * im.width >= c.x - hw && b[2] * im.width <= c.x + hw && b[1] * im.height >= c.y - hh && b[3] * im.height <= c.y + hh, both = closeUp(u), least = Math.min(g.least, own.s);
-        if (seen || (both.s >= least * 0.8 && both.s > min)) { g.r = u; g.least = least; g.cam = seen ? clampCam({ x: (u[0] + u[2]) / 2 * im.width, y: (u[1] + u[3]) / 2 * im.height, s: c.s }, im) : both; continue; }
+  function stops(bs, min) { // one view for balloons that can be read together. It never comes back for a balloon that was already fully in view
+    const out = [], im = cur(), v = view(), rest = bs.slice();
+    while (rest.length) {
+      const b = rest.shift(), g = { r: b, cam: closeUp(b) }; let least = g.cam.s;
+      for (let i = 0; i < rest.length;) {
+        const q = rest[i], c = g.cam, hw = v.w / 2 / c.s, hh = v.h / 2 / c.s, u = [Math.min(g.r[0], q[0]), Math.min(g.r[1], q[1]), Math.max(g.r[2], q[2]), Math.max(g.r[3], q[3])];
+        const seen = q[0] * im.width >= c.x - hw && q[2] * im.width <= c.x + hw && q[1] * im.height >= c.y - hh && q[3] * im.height <= c.y + hh, both = closeUp(u), low = Math.min(least, closeUp(q).s);
+        if (!seen && (i || both.s < low * 0.8 || both.s <= min)) { i++; continue; } // only the next balloon may widen the view
+        g.r = u; least = low; g.cam = seen ? clampCam({ x: (u[0] + u[2]) / 2 * im.width, y: (u[1] + u[3]) / 2 * im.height, s: c.s }, im) : both; rest.splice(i, 1); i = 0;
       }
-      g = { r: b, cam: own, least: own.s }; out.push(g);
+      out.push(Object.assign(g.cam, { r: g.r }));
     }
-    return out.map(q => Object.assign(q.cam, { r: q.r }));
+    return out;
   }
   const last = () => { const c = lines().length; return c ? c + 1 : 0; };
   const asked = new Map(); let hearing = null; // work in progress, by page
