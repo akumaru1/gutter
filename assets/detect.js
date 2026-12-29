@@ -313,6 +313,14 @@ function order(rs, rtl) { // reading order: same row -> left to right (or right 
   while (rest.length) { let k = rest.findIndex(a => rest.every(b => a === b || before(a, b) || !before(b, a))); if (k < 0) k = 0; out.push(rest.splice(k, 1)[0]); }
   return out;
 }
+// A small change in size can break the reading of a page, so it is read at several sizes and two of them have to agree
+const SIZES = [LONG, 1000, 1200, 1300, 950];
+function vote(rs) { // rs = results so far. Returns the answer, or null when another size is needed
+  const same = (a, b) => a.length === b.length && a.every((r, i) => iou(r, b[i]) > 0.85), good = rs.filter(r => r.ok), last = good[good.length - 1];
+  if (last && good.some(r => r !== last && same(r.panels, last.panels))) return last;
+  return rs.length - good.length >= 3 ? { ok: false, panels: [], why: 'not sure at three sizes' } : null;
+}
+
 // ---------- speech balloons and captions ----------
 /* Input: RGBA pixels of a page and its panels in 0..1 page units. Output: for each panel, its balloons in reading order.
    A balloon is an even toned area with rows of small, similar, contrasting marks (letters) inside it. */
@@ -360,21 +368,25 @@ function letters(px, W, a0, b0, a1, b1, me, stamp, st, id, R, G, B, long) {
     spread((i, u, v) => { c.n++; if (u < c.x0) c.x0 = u; if (u > c.x1) c.x1 = u; if (v < c.y0) c.y0 = v; if (v > c.y1) c.y1 = v; const j = i * 4, d = Math.abs((px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29 >> 8) - tone); if (d > c.d) c.d = d; });
     c.h = c.y1 - c.y0 + 1; c.w = c.x1 - c.x0 + 1; marks.push(c);
   }
-  const tall = marks.filter(c => c.h >= long * 0.0035 && c.h <= long * 0.035 && c.d > (pale ? 90 : 110)).sort((p, q) => p.h - q.h); if (tall.length < (white ? 1 : 2)) return [];
+  const tall = marks.filter(c => c.h >= long * 0.0035 && c.h <= long * 0.035 && c.d > 125).sort((p, q) => p.h - q.h); if (tall.length < (white ? 1 : 2)) return [];
   const h = tall[tall.length >> 1].h, text = tall.filter(c => c.h > h * 0.6 && c.h < h * 1.65 && c.w < h * 14); if (text.length < tall.length * 0.55) return [];
   // letters next to each other make a line, lines under each other make a block; joined balloons give one block each
   const join = (l, near) => { const g = l.map((c, i) => i), sd = c => 'sd' in c ? c.sd : Math.abs(c.h / h - 1), top = i => { while (g[i] !== i) i = g[i]; return i; }, m = new Map(); for (let i = 0; i < l.length; i++) for (let k = 0; k < i; k++) if (near(l[i], l[k])) g[top(i)] = top(k);
     l.forEach((c, i) => { const t = top(i), q = m.get(t); if (!q) m.set(t, { x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, n: c.n, k: c.k || 1, l: c.l || 1, sd: sd(c) }); else { q.x0 = Math.min(q.x0, c.x0); q.x1 = Math.max(q.x1, c.x1); q.y0 = Math.min(q.y0, c.y0); q.y1 = Math.max(q.y1, c.y1); q.n += c.n; q.k += c.k || 1; q.l += c.l || 1; q.sd += sd(c); } }); return [...m.values()]; };
   const lines = join(text, (p, q) => Math.max(p.x0, q.x0) - Math.min(p.x1, q.x1) < h * 1.1 && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > h * 0.45).map(q => (q.l = 1, q));
   const blocks = join(lines, (p, q) => Math.max(p.y0, q.y0) - Math.min(p.y1, q.y1) < h * 1.1 && Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > Math.min(p.x1 - p.x0, q.x1 - q.x0) * 0.4), res = [];
-  const oval = t => white && filled > 0.65 && a1 - a0 < h * 12 && b1 - b0 < h * 9 && Math.abs(t.x0 + t.x1 - a0 - a1) < (a1 - a0) * 0.3 && Math.abs(t.y0 + t.y1 - b0 - b1) < (b1 - b0) * 0.4; // a short word whose letters touch
+  const oval = t => white && filled > 0.5 && a1 - a0 < h * 12 && b1 - b0 < h * 9 && Math.abs(t.x0 + t.x1 - a0 - a1) < (a1 - a0) * 0.3 && Math.abs(t.y0 + t.y1 - b0 - b1) < (b1 - b0) * 0.55; // a short word whose letters touch
+  // paper between the letters has one tone. Skin, hair and metal are shaded, so a few dark marks on them are not a word
+  const even = (t, strict) => { const c = new Int32Array(256); let all = 0, top = 0, same = 0; for (let y = t.y0; y <= t.y1; y++) for (let x = t.x0; x <= t.x1; x++) { const i = y * W + x, j = i * 4; if (stamp[i] === me && stamp[i - 2] === me && stamp[i + 2] === me && stamp[i - 2 * W] === me && stamp[i + 2 * W] === me) { // away from soft letter edges
+       c[px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29 >> 8]++; all++; } }
+    for (let v = 1; v < 256; v++) if (c[v] > c[top]) top = v; for (let v = Math.max(0, top - 12); v <= top + 12 && v < 256; v++) same += c[v]; return all > 0 && same > all * (strict ? 0.75 : 0.6) && (!strict || Math.max(R, G, B) - Math.min(R, G, B) < 16); };
   for (const t of blocks) {
-    const w = t.x1 - t.x0 + 1, ta = w * (t.y1 - t.y0 + 1), fill = t.n / ta; if (w < h * 1.3 || t.k < (white ? (w > h * 1.6 && oval(t) ? 1 : 2) : 8) || (!pale && t.k < t.l * 4) || t.sd / t.k > 0.3 || fill < 0.12 || fill > (white ? 0.8 : 0.6)) continue;
+    const w = t.x1 - t.x0 + 1, ta = w * (t.y1 - t.y0 + 1), fill = t.n / ta; if (w < h * 1.3 || t.k < (white ? (w > h * 1.25 && oval(t) ? 1 : 2) : 8) || (!pale && t.k < t.l * 4) || t.sd / t.k > 0.3 || fill < 0.12 || fill > (white ? 0.8 : 0.6)) continue;
     let own = 0; for (let y = t.y0; y <= t.y1; y += 2) for (let x = t.x0; x <= t.x1; x += 2) if (stamp[y * W + x] === me) own++; if (own * 4 < ta * (white ? 0.15 : 0.3)) continue;
-    const pad = h * 1.1; res.push([Math.max(a0, t.x0 - pad), Math.max(b0, t.y0 - pad), Math.min(a1, t.x1 + pad), Math.min(b1, t.y1 + pad)].map(Math.round));
+    if (!even(t, white && t.k < 6)) continue; const pad = h * 1.1; res.push([Math.max(a0, t.x0 - pad), Math.max(b0, t.y0 - pad), Math.min(a1, t.x1 + pad), Math.min(b1, t.y1 + pad)].map(Math.round));
   }
   return res;
 }
-root.PanelDetect = { detect, order, LONG, balloons, TALK_LONG };
+root.PanelDetect = { detect, order, LONG, SIZES, vote, balloons, TALK_LONG };
 if (typeof module !== 'undefined') module.exports = root.PanelDetect;
 })(typeof self !== 'undefined' ? self : globalThis);
