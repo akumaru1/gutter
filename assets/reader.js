@@ -78,14 +78,17 @@ const Reader = window.Reader = (() => {
     raf = 0; const now = performance.now(); let more = false;
     if (anim) { const t = Math.min(1, (now - anim.t) / anim.ms), e = 1 - Math.pow(1 - t, 3); for (const k of ['x', 'y']) cam[k] = anim.a[k] + (anim.b[k] - anim.a[k]) * e; cam.s = anim.a.s * Math.pow(anim.b.s / anim.a.s, e); if (anim.r) for (let i = 0; i < 4; i++) shown[i] = anim.r[i] + (anim.r2[i] - anim.r[i]) * e; if (t < 1) more = true; else anim = null; }
     const want = set().panel && !zoomed && !edit && cur() && !isFull(rect()) ? set().dark / 100 : 0; if (Math.abs(want - dim) > 0.01) { dim += (want - dim) * 0.22; more = true; } else dim = want;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#050507'; g.fillRect(0, 0, W, H); g.imageSmoothingQuality = 'high'; const im = cur(); let dx = drag;
-    if (slide) { const t = Math.min(1, (now - slide.t) / 230), e = 1 - Math.pow(1 - t, 3); if (slide.im) paint(slide.im, slide.cam, -slide.dir * W * e + slide.from * (1 - e), slide.r, slide.dim); dx = slide.dir * W * (1 - e); if (t < 1) more = true; else slide = null; }
-    if (im) paint(im, cam, dx, shown, dim);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = '#050507'; g.fillRect(0, 0, W + 1, H + 1); g.imageSmoothingQuality = 'high'; const im = cur(); let dx = drag, wide = 0;
+    if (slide && now - slide.t >= 230) slide = null; // done: only the new page is drawn
+    if (slide) { const t = Math.max(0, (now - slide.t) / 230), e = 1 - Math.pow(1 - t, 3); wide = cv.width / dpr; const off = Math.round((slide.from * (1 - e) - slide.dir * wide * e) * dpr) / dpr; paint(slide.im, slide.cam, off, slide.r, slide.dim, wide); dx = off + slide.dir * wide; more = true; }
+    if (im) paint(im, cam, dx, shown, dim, wide);
     if (more) tick();
   }
-  function paint(im, c, dx, r, d) {
+  function paint(im, c, dx, r, d, wide) { // wide: two pages are sliding side by side, so each keeps to its own screen. A zoomed page is bigger than that and would cover the other
+    g.save(); if (wide) { g.beginPath(); g.rect(dx, 0, wide, H); g.clip(); }
     const p = place(c); g.drawImage(im, p.ox + dx, p.oy, im.width * c.s, im.height * c.s);
-    if (d > 0.005 && r) { g.beginPath(); g.rect(dx, 0, W, H); g.rect(p.ox + dx + r[0] * im.width * c.s, p.oy + r[1] * im.height * c.s, (r[2] - r[0]) * im.width * c.s, (r[3] - r[1]) * im.height * c.s); g.fillStyle = `rgba(4,4,7,${d})`; g.fill('evenodd'); }
+    if (d > 0.005 && r) { g.beginPath(); g.rect(0, 0, W + 1, H + 1); g.rect(p.ox + dx + r[0] * im.width * c.s, p.oy + r[1] * im.height * c.s, (r[2] - r[0]) * im.width * c.s, (r[3] - r[1]) * im.height * c.s); g.fillStyle = `rgba(4,4,7,${d})`; g.fill('evenodd'); }
+    g.restore();
   }
   let drag = 0; const tick = () => { if (!raf) raf = requestAnimationFrame(draw); };
   function moveTo(b, ms = 280, r) { anim = { a: { ...cam }, b, t: performance.now(), ms: matchMedia('(prefers-reduced-motion:reduce)').matches ? 1 : ms, r: r && shown ? shown.slice() : null, r2: r }; if (r && !shown) shown = r.slice(); base = b; tick(); }
