@@ -1,5 +1,6 @@
 build/
 *.apk
+!/Gutter.apk
 *.idsig
 *.keystore
 *.pass

@@ -5,7 +5,9 @@ Android comic reader for a self-hosted [Codex](https://github.com/ajslater/codex
 ## Features
 
 - Browse Codex folders and stream pages
+- Sort folders by name, newest or oldest added, unread first, or number of pages. The order in Codex itself does not change
 - Panel by panel view with adjustable darkness around the panel
+- Zoom in on dialogue: a panel that barely grows when framed, or a single panel page, is read as the whole panel, each speech balloon, then the whole panel again
 - Pinch and double tap zoom, page viewer, page slider, volume buttons
 - Panel editor: resize, merge, split, add, remove, reorder, restore
 - Pages the detector is not sure about stay as a full page
@@ -18,9 +20,13 @@ Android comic reader for a self-hosted [Codex](https://github.com/ajslater/codex
 | `src/.../Core.java` | Codex API, sign in, page cache, downloads, storage. No Android classes |
 | `src/.../MainActivity.java` | WebView shell, volume buttons, full screen |
 | `src/.../DownloadService.java` | Keeps downloads running in the background |
-| `assets/detect.js` | Panel detection |
+| `assets/detect.js` | Panel and speech balloon detection |
 | `assets/reader.js` | Reader, gestures, panel editor |
 | `assets/app.js` | Library, downloads, progress sync |
+
+## Install
+
+`Gutter.apk` in this repository is the signed app, version 1.1.
 
 ## Build
 
@@ -36,4 +42,5 @@ This creates `Gutter.apk`. To update an installed app, build with the same `gutt
 ## Known limits
 
 - Panel detection is weaker on overlapping panels and can be wrong. Fix those pages in the panel editor.
+- Speech balloons are found by their lettering. White balloons and boxed captions work best. Dark or oddly shaped ones can be missed.
 - No iPad or PC version.

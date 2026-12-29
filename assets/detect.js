@@ -313,6 +313,68 @@ function order(rs, rtl) { // reading order: same row -> left to right (or right 
   while (rest.length) { let k = rest.findIndex(a => rest.every(b => a === b || before(a, b) || !before(b, a))); if (k < 0) k = 0; out.push(rest.splice(k, 1)[0]); }
   return out;
 }
-root.PanelDetect = { detect, order, LONG };
+// ---------- speech balloons and captions ----------
+/* Input: RGBA pixels of a page and its panels in 0..1 page units. Output: for each panel, its balloons in reading order.
+   A balloon is an even toned area with rows of small, similar, contrasting marks (letters) inside it. */
+const TALK_LONG = 1700;
+function balloons(rgba, W, H, panels, opt) {
+  const seen = new Uint8Array(W * H), stamp = new Int32Array(W * H), st = new Int32Array(W * H), id = { v: 0 };
+  const found = panels.map(p => {
+    const x0 = Math.max(0, Math.floor(p[0] * W)), y0 = Math.max(0, Math.floor(p[1] * H)), x1 = Math.min(W, Math.ceil(p[2] * W)) - 1, y1 = Math.min(H, Math.ceil(p[3] * H)) - 1;
+    if (x1 - x0 < 40 || y1 - y0 < 40) return [];
+    for (let y = y0; y <= y1; y++) seen.fill(0, y * W + x0, y * W + x1 + 1);
+    return talk(rgba, W, H, x0, y0, x1, y1, seen, stamp, st, id);
+  });
+  // where panels overlap, a balloon belongs to the panel that shows more of it, or else to the smaller panel
+  const mine = (r, i) => !found.some((l, k) => k !== i && l.some(q => inter(q, r) > Math.min(area(q), area(r)) * 0.6 && (area(q) > area(r) * 1.05 || (area(q) > area(r) * 0.95 && (area(panels[k]) - area(panels[i]) || k - i) < 0))));
+  return found.map((l, i) => order(l.filter(r => mine(r, i)), !!(opt && opt.rtl)).map(r => [r[0] / W, r[1] / H, (r[2] + 1) / W, (r[3] + 1) / H].map(v => Math.round(v * 1e4) / 1e4)));
+}
+function talk(px, W, H, X0, Y0, X1, Y1, seen, stamp, st, id) {
+  const TOL = 42, out = [], minA = W * H * 0.0008, long = Math.max(W, H);
+  const near = (i, r, g, b, t) => { const j = i * 4; return Math.abs(px[j] - r) < t && Math.abs(px[j + 1] - g) < t && Math.abs(px[j + 2] - b) < t; };
+  for (let y = Y0 + 2; y < Y1 - 1; y += 3) for (let x = X0 + 2; x < X1 - 1; x += 3) {
+    const s = y * W + x, j = s * 4, r = px[j], g = px[j + 1], b = px[j + 2];
+    if (seen[s] || !near(s - 2, r, g, b, 12) || !near(s + 2, r, g, b, 12) || !near(s - 2 * W, r, g, b, 12) || !near(s + 2 * W, r, g, b, 12)) continue;
+    // the even toned area
+    const me = ++id.v; let sp = 0, n = 0, a0 = x, a1 = x, b0 = y, b1 = y; st[sp++] = s; stamp[s] = me; seen[s] = 1;
+    const go = i => { if (stamp[i] !== me && near(i, r, g, b, TOL)) { stamp[i] = me; seen[i] = 1; st[sp++] = i; } };
+    while (sp) { const i = st[--sp], cx = i % W, cy = (i - cx) / W; n++; if (cx < a0) a0 = cx; if (cx > a1) a1 = cx; if (cy < b0) b0 = cy; if (cy > b1) b1 = cy; if (cx > X0) go(i - 1); if (cx < X1) go(i + 1); if (cy > Y0) go(i - W); if (cy < Y1) go(i + W); }
+    if (n < minA || a1 - a0 < long * 0.018 || b1 - b0 < long * 0.012) continue;
+    for (const box of letters(px, W, a0, b0, a1, b1, me, stamp, st, id, r, g, b, long)) out.push(box);
+  }
+  // the same words found twice (a light area inside a frame of another tone) count once
+  out.sort((p, q) => area(p) - area(q)); return out.filter((p, i) => !out.some((q, k) => k < i && inter(p, q) > area(q) * 0.75));
+}
+function letters(px, W, a0, b0, a1, b1, me, stamp, st, id, R, G, B, long) {
+  // everything reachable from the edge of the box without crossing the area is outside; what is left are marks inside it
+  const out = ++id.v, marks = [], tone = R * 77 + G * 150 + B * 29 >> 8; let sp = 0;
+  const seed = i => { if (stamp[i] !== me && stamp[i] !== out) { stamp[i] = out; st[sp++] = i; } };
+  for (let x = a0; x <= a1; x++) { seed(b0 * W + x); seed(b1 * W + x); } for (let y = b0; y <= b1; y++) { seed(y * W + a0); seed(y * W + a1); }
+  let gone = 0; const spread = fn => { while (sp) { const i = st[--sp], x = i % W, y = (i - x) / W; fn(i, x, y); for (let v = Math.max(b0, y - 1); v <= y + 1 && v <= b1; v++) for (let u = Math.max(a0, x - 1); u <= x + 1 && u <= a1; u++) seed(v * W + u); } };
+  spread(() => { gone++; });
+  // white and pale areas may have any shape; a coloured or dark one has to be a caption box
+  const pale = tone > 195 && Math.max(R, G, B) - Math.min(R, G, B) < 70, white = tone > 215 && Math.max(R, G, B) - Math.min(R, G, B) < 35, filled = 1 - gone / ((a1 - a0 + 1) * (b1 - b0 + 1)); if (filled < (pale ? 0.3 : 0.92)) return [];
+  for (let y = b0 + 1; y < b1; y++) for (let x = a0 + 1; x < a1; x++) {
+    const s = y * W + x; if (stamp[s] === me || stamp[s] === out) continue;
+    const c = { x0: x, x1: x, y0: y, y1: y, n: 0, d: 0 }; seed(s);
+    spread((i, u, v) => { c.n++; if (u < c.x0) c.x0 = u; if (u > c.x1) c.x1 = u; if (v < c.y0) c.y0 = v; if (v > c.y1) c.y1 = v; const j = i * 4, d = Math.abs((px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29 >> 8) - tone); if (d > c.d) c.d = d; });
+    c.h = c.y1 - c.y0 + 1; c.w = c.x1 - c.x0 + 1; marks.push(c);
+  }
+  const tall = marks.filter(c => c.h >= long * 0.0035 && c.h <= long * 0.035 && c.d > (pale ? 90 : 110)).sort((p, q) => p.h - q.h); if (tall.length < (white ? 1 : 2)) return [];
+  const h = tall[tall.length >> 1].h, text = tall.filter(c => c.h > h * 0.6 && c.h < h * 1.65 && c.w < h * 14); if (text.length < tall.length * 0.55) return [];
+  // letters next to each other make a line, lines under each other make a block; joined balloons give one block each
+  const join = (l, near) => { const g = l.map((c, i) => i), sd = c => 'sd' in c ? c.sd : Math.abs(c.h / h - 1), top = i => { while (g[i] !== i) i = g[i]; return i; }, m = new Map(); for (let i = 0; i < l.length; i++) for (let k = 0; k < i; k++) if (near(l[i], l[k])) g[top(i)] = top(k);
+    l.forEach((c, i) => { const t = top(i), q = m.get(t); if (!q) m.set(t, { x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, n: c.n, k: c.k || 1, l: c.l || 1, sd: sd(c) }); else { q.x0 = Math.min(q.x0, c.x0); q.x1 = Math.max(q.x1, c.x1); q.y0 = Math.min(q.y0, c.y0); q.y1 = Math.max(q.y1, c.y1); q.n += c.n; q.k += c.k || 1; q.l += c.l || 1; q.sd += sd(c); } }); return [...m.values()]; };
+  const lines = join(text, (p, q) => Math.max(p.x0, q.x0) - Math.min(p.x1, q.x1) < h * 1.1 && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > h * 0.45).map(q => (q.l = 1, q));
+  const blocks = join(lines, (p, q) => Math.max(p.y0, q.y0) - Math.min(p.y1, q.y1) < h * 1.1 && Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > Math.min(p.x1 - p.x0, q.x1 - q.x0) * 0.4), res = [];
+  const oval = t => white && filled > 0.65 && a1 - a0 < h * 12 && b1 - b0 < h * 9 && Math.abs(t.x0 + t.x1 - a0 - a1) < (a1 - a0) * 0.3 && Math.abs(t.y0 + t.y1 - b0 - b1) < (b1 - b0) * 0.4; // a short word whose letters touch
+  for (const t of blocks) {
+    const w = t.x1 - t.x0 + 1, ta = w * (t.y1 - t.y0 + 1), fill = t.n / ta; if (w < h * 1.3 || t.k < (white ? (w > h * 1.6 && oval(t) ? 1 : 2) : 8) || (!pale && t.k < t.l * 4) || t.sd / t.k > 0.3 || fill < 0.12 || fill > (white ? 0.8 : 0.6)) continue;
+    let own = 0; for (let y = t.y0; y <= t.y1; y += 2) for (let x = t.x0; x <= t.x1; x += 2) if (stamp[y * W + x] === me) own++; if (own * 4 < ta * (white ? 0.15 : 0.3)) continue;
+    const pad = h * 1.1; res.push([Math.max(a0, t.x0 - pad), Math.max(b0, t.y0 - pad), Math.min(a1, t.x1 + pad), Math.min(b1, t.y1 + pad)].map(Math.round));
+  }
+  return res;
+}
+root.PanelDetect = { detect, order, LONG, balloons, TALK_LONG };
 if (typeof module !== 'undefined') module.exports = root.PanelDetect;
 })(typeof self !== 'undefined' ? self : globalThis);
