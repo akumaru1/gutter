@@ -1,17 +1,29 @@
 'use strict';
 // ---------- panel detection, off the main thread when possible ----------
-const DETECT_VERSION = 1;
+const DETECT_VERSION = 2;
 const Detector = (() => {
-  let w = null, id = 0; const wait = new Map();
-  const ready = fetch('detect.js').then(r => r.text()).then(src => {
-    w = new Worker(URL.createObjectURL(new Blob([src + '\nonmessage=e=>{let r;const d=e.data,p=new Uint8ClampedArray(d.b);try{r=d.rects?PanelDetect.balloons(p,d.w,d.h,d.rects,{rtl:d.rtl}):PanelDetect.detect(p,d.w,d.h,{rtl:d.rtl})}catch(x){r={ok:false,panels:[]}}postMessage({id:e.data.id,r})}'], { type: 'text/javascript' })));
-    w.onmessage = e => { const f = wait.get(e.data.id); wait.delete(e.data.id); if (f) f(e.data.r); }; w.onerror = () => { w = null; for (const f of wait.values()) f({ ok: false, panels: [] }); wait.clear(); };
-  }).catch(() => {});
-  return async (img, rtl, rects) => { // with rects: the speech balloons of each of these panels, otherwise the panels
-    await ready; const k = Math.min(1, (rects ? PanelDetect.TALK_LONG : PanelDetect.LONG) / Math.max(img.width, img.height)), cw = Math.max(1, Math.round(img.width * k)), ch = Math.max(1, Math.round(img.height * k));
+  const crew = [], wait = new Map(); let id = 0; // two workers, so two sizes of a page are read at the same time
+  const hire = src => {
+    const w = new Worker(URL.createObjectURL(new Blob([src + '\nonmessage=e=>{let r;const d=e.data,p=new Uint8ClampedArray(d.b);try{r=d.rects?PanelDetect.balloons(p,d.w,d.h,d.rects,{rtl:d.rtl}):PanelDetect.detect(p,d.w,d.h,{rtl:d.rtl})}catch(x){r={ok:false,panels:[]}}postMessage({id:d.id,r})}'], { type: 'text/javascript' })));
+    const c = { w, jobs: 0 }, drop = i => { const f = wait.get(i); if (!f) return null; wait.delete(i); c.jobs--; return f.ok; };
+    w.onmessage = e => { const ok = drop(e.data.id); if (ok) ok(e.data.r); }; w.onerror = () => { crew.splice(crew.indexOf(c), 1); for (const [i, f] of wait) if (f.c === c) drop(i)({ ok: false, panels: [] }); }; crew.push(c);
+  };
+  const ready = fetch('detect.js').then(r => r.text()).then(src => { hire(src); hire(src); }).catch(() => {});
+  async function run(img, rtl, long, rects) {
+    const k = Math.min(1, long / Math.max(img.width, img.height)), cw = Math.max(1, Math.round(img.width * k)), ch = Math.max(1, Math.round(img.height * k));
     const c = document.createElement('canvas'); c.width = cw; c.height = ch; const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, cw, ch); const d = x.getImageData(0, 0, cw, ch);
-    if (!w) return rects ? PanelDetect.balloons(d.data, cw, ch, rects, { rtl }) : PanelDetect.detect(d.data, cw, ch, { rtl });
-    return new Promise(ok => { wait.set(++id, ok); w.postMessage({ id, b: d.data.buffer, w: cw, h: ch, rtl, rects }, [d.data.buffer]); });
+    const mate = crew.slice().sort((a, b) => a.jobs - b.jobs)[0];
+    if (!mate) return rects ? PanelDetect.balloons(d.data, cw, ch, rects, { rtl }) : PanelDetect.detect(d.data, cw, ch, { rtl });
+    return new Promise(ok => { mate.jobs++; wait.set(++id, { ok, c: mate }); mate.w.postMessage({ id, b: d.data.buffer, w: cw, h: ch, rtl, rects }, [d.data.buffer]); });
+  }
+  return async (img, rtl, rects) => { // with rects: the speech balloons of each of these panels, otherwise the panels
+    await ready; if (rects) return run(img, rtl, PanelDetect.TALK_LONG, rects);
+    const long = Math.max(img.width, img.height), sizes = [...new Set(PanelDetect.SIZES.map(v => Math.min(v, long)))], rs = []; // a small picture has fewer sizes
+    if (sizes.length < 2) return run(img, rtl, long);
+    const first = sizes.slice(0, 2).map(v => run(img, rtl, v)); // drawn now, so the picture may be closed while they are read
+    rs.push(...await Promise.all(first)); let a = PanelDetect.vote(rs);
+    for (const v of sizes.slice(2)) { if (a) break; if (!img.width) return { ok: false, panels: [], closed: true }; rs.push(await run(img, rtl, v)); a = PanelDetect.vote(rs); }
+    return a || { ok: false, panels: [] };
   };
 })();
 
@@ -26,10 +38,12 @@ const Reader = window.Reader = (() => {
   const isFull = r => r[2] - r[0] > 0.985 && r[3] - r[1] > 0.985;
 
   // ----- zoom in on dialogue. zi = 0 the whole panel, 1..count its balloons (close ones together), count + 1 the whole panel again
-  const BARELY = 1.2, spoken = i => panelsOf(i) || [FULL], sign = i => JSON.stringify([spoken(i), !!rtl()]);
+  const BARELY = 1.2, sign = i => JSON.stringify([panelsOf(i), !!rtl()]);
+  const small = () => { const r = rect(); return isFull(r) || whole(r).s < fit(FULL).s * BARELY; };
   function lines() { // balloons to visit in this panel: only when framing it makes it less than 20% bigger than on the whole page
-    if (!set().talk || !set().panel || pi < 0 || edit || !cur()) return []; const t = talk.get(n); if (!t || t.sign !== sign(n)) return [];
-    const r = rect(), s = whole(r).s; return !isFull(r) && s >= fit(FULL).s * BARELY ? [] : stops((t.b[Math.min(pi, t.b.length - 1)] || []).filter(b => closeUp(b).s > s * 1.15), s * 1.15);
+    if (!set().talk || !set().panel || pi < 0 || edit || !cur() || !panelsOf(n)) return []; // no panels found: this page stays a plain full page
+    const t = talk.get(n); if (!t || t.sign !== sign(n)) return [];
+    const r = rect(), s = whole(r).s; return !small() ? [] : stops((t.b[Math.min(pi, t.b.length - 1)] || []).filter(b => closeUp(b).s > s * 1.15), s * 1.15);
   }
   function stops(bs, min) { // one view for balloons that can be read together, so it only moves when the next one is not clearly seen
     const out = [], im = cur(), v = view(); let g = null;
@@ -47,8 +61,8 @@ const Reader = window.Reader = (() => {
   const last = () => { const c = lines().length; return c ? c + 1 : 0; };
   const asked = new Map(); let hearing = null; // work in progress, by page
   function listen(i) { // find the balloons of a page once, kept while the comic is open
-    if (!set().talk || !set().panel) return Promise.resolve(); const k = token, g = sign(i), id = k + '/' + i + g, t = talk.get(i); if (t && t.sign === g) return Promise.resolve(); if (asked.has(id)) return asked.get(id);
-    const p = (async () => { const b = await Detector(await load(i), !!rtl(), spoken(i)); if (k === token && Array.isArray(b)) talk.set(i, { sign: g, b }); })().catch(() => {}).finally(() => asked.delete(id)); asked.set(id, p); return p;
+    if (!set().talk || !set().panel || !panelsOf(i)) return Promise.resolve(); const k = token, g = sign(i), id = k + '/' + i + g, t = talk.get(i); if (t && t.sign === g) return Promise.resolve(); if (asked.has(id)) return asked.get(id);
+    const p = (async () => { const b = await Detector(await load(i), !!rtl(), panelsOf(i)); if (k === token && Array.isArray(b)) talk.set(i, { sign: g, b }); })().catch(() => {}).finally(() => asked.delete(id)); asked.set(id, p); return p;
   }
 
   // ----- camera: x,y = image pixel shown at the middle of the view, s = screen pixels per image pixel
@@ -85,7 +99,7 @@ const Reader = window.Reader = (() => {
     w.set(id, p); return p;
   }
   async function scan(i) { // find the panels of a page once, then remember them
-    if (store.edit[i] || store.auto[i] !== undefined) return; const im = await load(i), k = token, st = store; const r = await Detector(im, !!rtl()); if (k !== token || st.auto[i] !== undefined) return; st.auto[i] = r.ok ? r.panels : []; keepPanels();
+    if (store.edit[i] || store.auto[i] !== undefined) return; const im = await load(i), k = token, st = store; const r = await Detector(im, !!rtl()); if (r.closed || k !== token || st.auto[i] !== undefined) return; st.auto[i] = r.ok ? r.panels : []; keepPanels();
   }
   function keepPanels() { D[key()] = store; keep(key()); }
   function ahead() { const k = token, i = n; (async () => { for (const j of [i + 1, i - 1, i + 2]) { if (k !== token || i !== n) return; if (j >= 0 && j < m.count) try { await load(j); if (set().panel && j !== i - 1) await scan(j); if (store.edit[j] || store.auto[j] !== undefined) await listen(j); } catch (e) { return; } } for (const [q, b] of imgs) if (Math.abs(q - n) > 2) { imgs.delete(q); if (!slide || slide.im !== b) b.close(); } })(); }
@@ -104,7 +118,7 @@ const Reader = window.Reader = (() => {
   goPage.id = 0; let intro = false;
   function progress() { setProgress(pk, n, Math.max(0, pi), n === m.count - 1); }
   function step(d) {
-    if (edit || !pk) return; if (!cur()) return goPage(n + d, d < 0 ? 'last' : 'first', d); if (d > 0 && !zi && hearing) { const k = goPage.id; hearing.then(() => { if (k === goPage.id) step(d); }); return; } const l = list(), z = last();
+    if (edit || !pk) return; if (!cur()) return goPage(n + d, d < 0 ? 'last' : 'first', d); if (d > 0 && !zi && hearing && cur() && pi >= 0 && small()) { const k = goPage.id; hearing.then(() => { if (k === goPage.id) step(d); }); return; } const l = list(), z = last();
     if (z && zi + d >= 0 && zi + d <= z) { zi += d; settle(true); }
     else if (set().panel && pi + d >= 0 && pi + d < l.length) { pi += d; zi = 0; if (d < 0) zi = last(); settle(true); chrome(); progress(); } else goPage(n + d, d < 0 ? 'last' : 'first', d);
   }
@@ -184,8 +198,8 @@ const Reader = window.Reader = (() => {
     const sw = (label, sub, get, put, help) => { const b = el(`<button class="opt" role="switch" aria-checked="${!!get()}"><span>${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><i class="sw"></i></button>`); b.onclick = () => { put(!get()); b.setAttribute('aria-checked', !!get()); keep('set'); }; if (!help) return b; const d = el('<div class="helped"></div>'), q = el(`<button class="q" aria-label="About ${esc(label)}">?</button>`); q.onclick = () => explain(label, help); d.append(b, q); return d; };
     const o = D.set, dk = el(`<label class="opt"><span style="flex:0 0 40%">Darkness<small>Around the panel, ${o.dark}%</small></span><input type="range" min="0" max="100" value="${o.dark}" style="--p:${o.dark}%" aria-label="Darkness"></label>`), r = dk.querySelector('input'); r.oninput = () => { o.dark = +r.value; r.style.setProperty('--p', r.value + '%'); dk.querySelector('small').textContent = 'Around the panel, ' + r.value + '%'; keep('set'); tick(); };
     sheet('Options', [sw('Read panel by panel', '', () => o.panel, v => setPanel(v)), sw('Zoom in on dialogue', '', () => o.talk, v => { o.talk = v; zi = 0; settle(true); if (v) { listen(n); ahead(); } }, [
-      'A panel that barely grows when it is framed (less than 20% bigger than on the whole page, like one that already spans the page width), or a page shown as a single panel, comes out small and its text is hard to read. With this option Gutter reads it in steps: first the whole panel, then the speech balloons zoomed in, in reading order, and the whole panel again before moving on. Balloons that can be read together share one stop.',
-      'It only does this with panels that fit the screen badly and have balloons. The rest are shown as usual. Balloons are found on this phone, so an unusual one can be missed.']), dk, sw('Show the whole page first', 'Before its first panel', () => o.first, v => { o.first = v; }), sw('Manga direction', 'Right to left, this comic only', rtl, v => { D.rtl[pk] = v; keep('rtl'); store.auto = {}; keepPanels(); goPage(n); }), sw('Use the whole screen', 'Also behind the camera', () => o.whole, v => { o.whole = v; resize(); }), sw('Volume buttons turn panels', '', () => o.volume, v => { o.volume = v; native_screen(true); }), sw('Keep the screen on', '', () => o.awake, v => { o.awake = v; native_screen(true); })]); $('#shade').style.background = 'none';
+      'A panel that barely grows when it is framed (less than 20% bigger than on the whole page, like one that already spans the page width) comes out small and its text is hard to read. With this option Gutter reads it in steps: first the whole panel, then the speech balloons zoomed in, in reading order, and the whole panel again before moving on. Balloons that can be read together share one stop.',
+      'It only does this with panels that fit the screen badly and have balloons. The rest are shown as usual, and so is a page where no panels were found. Balloons are found on this phone, so an unusual one can be missed.']), dk, sw('Show the whole page first', 'Before its first panel', () => o.first, v => { o.first = v; }), sw('Manga direction', 'Right to left, this comic only', rtl, v => { D.rtl[pk] = v; keep('rtl'); store.auto = {}; keepPanels(); goPage(n); }), sw('Use the whole screen', 'Also behind the camera', () => o.whole, v => { o.whole = v; resize(); }), sw('Volume buttons turn panels', '', () => o.volume, v => { o.volume = v; native_screen(true); }), sw('Keep the screen on', '', () => o.awake, v => { o.awake = v; native_screen(true); })]); $('#shade').style.background = 'none';
   };
   new MutationObserver(() => { if ($('#shade').hidden) $('#shade').style.background = ''; }).observe($('#shade'), { attributes: true, attributeFilter: ['hidden'] });
 
