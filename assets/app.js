@@ -12,7 +12,7 @@ Bus.insets = s => { const [t, b] = String(s).split(',').map(Number); const r = d
 
 // ---------- saved data ----------
 const S = { insets: [24, 0], tab: 'browse', path: [], online: true, signed: true };
-const D = { set: { panel: true, dark: 78, whole: false, first: false, volume: true, awake: true }, prog: {}, meta: {}, rtl: {} };
+const D = { set: { panel: true, talk: true, sort: 'codex', dark: 78, whole: false, first: false, volume: true, awake: true }, prog: {}, meta: {}, rtl: {} };
 const timers = {};
 function keep(name) { clearTimeout(timers[name]); timers[name] = setTimeout(() => flush(name), 350); }
 function flush(name) { clearTimeout(timers[name]); delete timers[name]; return native('write', name, JSON.stringify(D[name])).catch(() => toast('Could not save to this phone. Is storage full?')); }
@@ -72,6 +72,7 @@ function sheet(title, nodes, sub) {
 }
 function closeSheet() { $('#sheet').hidden = true; $('#shade').hidden = true; }
 $('#shade').onclick = closeSheet;
+function explain(title, paras) { const x = $('#explain'); x.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${esc(title)}"><i>?</i><h2>${esc(title)}</h2>${paras.map(p => `<p>${esc(p)}</p>`).join('')}<button class="btn wide">Got it</button></div>`; x.hidden = false; x.onclick = e => { if (e.target === x || e.target.closest('.btn')) x.hidden = true; }; }
 function act(text, fn, cls = '', dis = false) { const b = el(`<button class="act ${cls}">${esc(text)}</button>`); b.disabled = dis; b.onclick = () => { closeSheet(); fn(); }; return b; }
 const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB';
 function cover(pk, v) { return pk == null ? '' : `<img alt="" loading="lazy" src="img/cover/${pk}?v=${v || 0}" onload="this.className='in'" onerror="this.remove()">`; }
@@ -132,15 +133,23 @@ async function listDir(pk) {
   add(a); for (let i = 2; i <= a.numPages; i++) add(await api(base + i)); return out;
 }
 function up() { const min = S.root ? 1 : 0; if (S.path.length > min) { S.path.pop(); render().then(() => { $('#lib').scrollTop = S.back || 0; }); return true; } return false; }
+// sorted on this phone: asking Codex for another order would also change it in the browser. Codex numbers comics and folders as it adds them, so pk stands for the time added
+const SORTS = { codex: 'Same as Codex', az: 'Name, A to Z', za: 'Name, Z to A', newest: 'Newest added', oldest: 'Oldest added', unread: 'Unread first', long: 'Most pages', short: 'Fewest pages' };
+function sorted(l, how, name, dirs) { // l = comics as remembered, or folders. Folders have no pages or read state, so they go by name there
+  const az = (a, b) => name(a).localeCompare(name(b), undefined, { numeric: true, sensitivity: 'base' }) || a.pk - b.pk, state = m => { const p = D.prog[m.pk]; return !p ? 1 : p.fin ? 2 : p.page ? 0 : 1; };
+  const by = { az, za: (a, b) => az(b, a), newest: (a, b) => b.pk - a.pk, oldest: (a, b) => a.pk - b.pk, unread: (a, b) => state(a) - state(b) || az(a, b), long: (a, b) => b.count - a.count || az(a, b), short: (a, b) => a.count - b.count || az(a, b) };
+  const f = dirs && !/^(az|za|newest|oldest)$/.test(how) ? how === 'codex' ? null : az : by[how]; return f ? l.slice().sort(f) : l;
+}
+function sortMenu() { sheet('Sort by', Object.keys(SORTS).map(k => { const on = k === (SORTS[D.set.sort] ? D.set.sort : 'codex'), b = act(SORTS[k], () => { D.set.sort = k; keep('set'); $('#lib').dataset.key = ''; $('#lib').scrollTop = 0; render(); }, on ? 'on' : ''); b.setAttribute('aria-pressed', on); if (on) b.append(el(icon('ok'))); return b; }), 'Used in every folder, also offline'); }
 function folder(L, d, asked) {
   const f = S.path[S.path.length - 1], deep = S.path.length > (S.root ? 1 : 0), y = L.dataset.key === String(f && f.pk) ? L.scrollTop : 0; L.dataset.key = String(f && f.pk);
-  L.innerHTML = `<div class="head">${deep ? `<button class="rb" aria-label="Back">${icon('back')}</button>` : ''}<h1>${esc(deep ? f.name : 'Library')}</h1>${deep && d.books.length ? `<button class="rb" id="f-dl" aria-label="Download all">${icon('dl')}</button>` : ''}</div>` + (deep && d.path.length > 2 ? `<p class="crumb">${esc(d.path.slice(1, -1).join(' / '))}</p>` : '');
-  const ms = d.books.map(b => remember(b, asked)); banner();
+  L.innerHTML = `<div class="head">${deep ? `<button class="rb" aria-label="Back">${icon('back')}</button>` : ''}<h1>${esc(deep ? f.name : 'Library')}</h1>${d.books.length + d.dirs.length > 1 ? `<button class="rb" id="f-sort" aria-label="Sort">${icon('sort')}</button>` : ''}${deep && d.books.length ? `<button class="rb" id="f-dl" aria-label="Download all">${icon('dl')}</button>` : ''}</div>` + (deep && d.path.length > 2 ? `<p class="crumb">${esc(d.path.slice(1, -1).join(' / '))}</p>` : '');
+  const ms = sorted(d.books.map(b => remember(b, asked)), D.set.sort, m => m.title); banner(); if ($('#f-sort')) $('#f-sort').onclick = sortMenu;
   if (deep) L.querySelector('.head .rb').onclick = up;
   if ($('#f-dl')) $('#f-dl').onclick = () => { const l = ms.filter(m => !books[m.pk] || books[m.pk].state === 'stopped'); l.length ? sheet('Download this folder?', [act('Download ' + l.length + (l.length > 1 ? ' comics' : ' comic'), () => startDownload(l))], f.name) : toast('This folder is already downloaded'); };
   if (!deep) { const r = recent(); if (r.length) { L.append(el('<h3>Continue reading</h3>')); const s = el('<div class="strip"></div>'); s.append(...r.map(comicCard)); L.append(s); if (d.dirs.length) L.append(el('<h3>Folders</h3>')); } }
   const g = el('<div class="cards"></div>');
-  for (const x of d.dirs) { const c = el(`<button class="card folder"><div class="cov">${cover(x.cover, x.cv)}</div><b>${esc(x.name)}</b><small>${x.n} ${x.n === 1 ? 'item' : 'items'}</small></button>`); c.onclick = () => { S.back = L.scrollTop; S.path.push(x); L.scrollTop = 0; render(); }; g.append(c); }
+  for (const x of sorted(d.dirs, D.set.sort, x => x.name, true)) { const c = el(`<button class="card folder"><div class="cov">${cover(x.cover, x.cv)}</div><b>${esc(x.name)}</b><small>${x.n} ${x.n === 1 ? 'item' : 'items'}</small></button>`); c.onclick = () => { S.back = L.scrollTop; S.path.push(x); L.scrollTop = 0; render(); }; g.append(c); }
   L.append(g); if (ms.length) { let h = g; if (d.dirs.length) { L.append(el('<h3>Comics</h3>')); h = el('<div class="cards"></div>'); L.append(h); } h.append(...ms.map(comicCard)); }
   if (!d.dirs.length && !ms.length) L.append(el('<p class="empty">This folder is empty, or a filter is on in Codex.</p>')); L.scrollTop = y;
 }
@@ -168,7 +177,7 @@ async function login(L) {
 }
 
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.tab === S.tab && S.tab === 'browse') { S.path = S.root ? [S.root] : []; $('#lib').scrollTop = 0; } go(b.dataset.tab); };
-Bus.back = () => { if (!$('#sheet').hidden) closeSheet(); else if (!$('#pages').hidden) $('#pages').hidden = true; else if (!$('#reader').hidden) Reader.back(); else if (S.tab === 'login' && S.signed) native('server').then(s => s ? go('browse') : Native.leave()); else if (S.tab !== 'browse') go('browse'); else if (!up()) Native.leave(); };
+Bus.back = () => { if (!$('#explain').hidden) $('#explain').hidden = true; else if (!$('#sheet').hidden) closeSheet(); else if (!$('#pages').hidden) $('#pages').hidden = true; else if (!$('#reader').hidden) Reader.back(); else if (S.tab === 'login' && S.signed) native('server').then(s => s ? go('browse') : Native.leave()); else if (S.tab !== 'browse') go('browse'); else if (!up()) Native.leave(); };
 Bus.resume = () => { authAt = 0; syncAll(); if (window.Reader && Reader.pk) Reader.resumed(); };
 Bus.pause = () => { flushAll(); };
 setInterval(() => { if (waiting() && document.visibilityState === 'visible') syncAll(); }, 45000);
