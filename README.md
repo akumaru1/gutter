@@ -7,7 +7,7 @@ Android comic reader for a self-hosted [Codex](https://github.com/ajslater/codex
 - Browse Codex folders and stream pages
 - Sort folders by name, newest or oldest added, unread first, or number of pages. The order in Codex itself does not change
 - Panel by panel view with adjustable darkness around the panel
-- Zoom in on dialogue: a panel that barely grows when framed, or a single panel page, is read as the whole panel, each speech balloon, then the whole panel again
+- Zoom in on dialogue: a panel that barely grows when framed, or a single panel page, is read as the whole panel, the speech balloons, then the whole panel again. Balloons that can be read together share one stop
 - Pinch and double tap zoom, page viewer, page slider, volume buttons
 - Panel editor: resize, merge, split, add, remove, reorder, restore
 - Pages the detector is not sure about stay as a full page
