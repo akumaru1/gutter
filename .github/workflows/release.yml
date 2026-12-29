@@ -1,0 +1,39 @@
+# Publishes the committed, signed Gutter.apk as a GitHub release whenever main holds a version with no release yet.
+# The APK is signed before it is committed, so the signing key is never needed here.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Publish the version if it is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CERT: 52663868ea6b6e634c7598df482d097bf6468608c1c90b13fbc6337e7c20144f
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          manifest=$(grep -oP 'android:versionName="\K[^"]+' AndroidManifest.xml)
+          apk=$("$tools/aapt" dump badging Gutter.apk | grep -oP "^package:.* versionName='\K[^']+")
+          if [ "$manifest" != "$apk" ]; then
+            echo "::error::AndroidManifest.xml says $manifest but Gutter.apk is $apk. Run build.sh and commit the new Gutter.apk."
+            exit 1
+          fi
+          if ! "$tools/apksigner" verify --min-sdk-version 26 --print-certs Gutter.apk | grep -q "SHA-256 digest: $CERT"; then
+            echo "::error::Gutter.apk is not signed with the Gutter key, so it would not install over the current app."
+            exit 1
+          fi
+          # Drafts are not listed by tag, so only a published release counts as done.
+          if gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name' | grep -Fxq "v$apk"; then
+            echo "v$apk is already released."
+            exit 0
+          fi
+          cp Gutter.apk "Gutter-$apk.apk"
+          gh release create "v$apk" "Gutter-$apk.apk" --target "$GITHUB_SHA" --title "Gutter $apk" --generate-notes --latest

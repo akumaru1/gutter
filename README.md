@@ -26,7 +26,7 @@ Android comic reader for a self-hosted [Codex](https://github.com/ajslater/codex
 
 ## Install
 
-`Gutter.apk` in this repository is the signed app, version 1.1.
+Download the APK from the [latest release](https://github.com/akumaru1/gutter/releases/latest). Every version is on the [Releases page](https://github.com/akumaru1/gutter/releases).
 
 ## Build
 
@@ -38,6 +38,12 @@ sudo apt install openjdk-21-jdk-headless aapt apksigner zipalign dalvik-exchange
 ```
 
 This creates `Gutter.apk`. To update an installed app, build with the same `gutter.keystore` and its password in `keystore.pass`. Both are ignored by git.
+
+## Release
+
+1. Raise `versionCode` and `versionName` in `AndroidManifest.xml`.
+2. Run `./build.sh` with the original key and commit the new `Gutter.apk`.
+3. Merge to `main`. `.github/workflows/release.yml` publishes the APK as a new release.
 
 ## Known limits
 
