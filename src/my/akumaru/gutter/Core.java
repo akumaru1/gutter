@@ -69,7 +69,7 @@ public class Core {
     public Res http(String method, String path, String body) throws IOException { return http(server, method, path, body, 20000); }
     private Res http(String base, String method, String path, String body, int timeout) throws IOException {
         if (base.length() == 0) throw new IOException("No server set");
-        HttpURLConnection c = (HttpURLConnection) new URL(base + "/api/v4" + path).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(base + (path.startsWith("/opds/") ? "" : "/api/v4") + path).openConnection();
         c.setConnectTimeout(7000); c.setReadTimeout(timeout); c.setInstanceFollowRedirects(false);
         setMethod(c, method);
         c.setRequestProperty("Accept", path.contains("/pages/") || path.contains("/cover") ? "image/*,*/*" : "application/json");

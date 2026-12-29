@@ -120,18 +120,22 @@ const Reader = window.Reader = (() => {
   function toggleBars() { bars(box.classList.contains('clean')); }
 
   // ----- open and close
+  let onScreen = false; // a page of this comic is on screen
   async function open(id, at) {
-    closeSheet(); if (pk) await close(true); m = D.meta[id]; const k = ++token; pk = id; next = null; imgs = new Map(); goPage.id++; box.hidden = false; $('#fail').hidden = true; bars(false); resize(); tick(); native_screen(true);
+    closeSheet(); if (pk) await close(true); onScreen = false; m = D.meta[id]; const k = ++token; pk = id; next = null; imgs = new Map(); goPage.id++; box.hidden = false; $('#fail').hidden = true; bars(false); resize(); tick(); native_screen(true);
     if (!m) { try { const c = (await api('/reader/comics/' + id)).books.current; m = D.meta[id] = { pk: id, file: c.filename, title: nice(c.filename), count: c.maxPage + 1, v: c.mtime, cv: c.mtime, rtl: c.readingDirection === 'rtl' }; keep('meta'); } catch (e) { toast(e.message); return close(); } if (k !== token) return; }
     talk.clear(); zi = 0; store = await readJson(key(), null); if (k !== token) return; if (!store || store.count !== m.count) store = { count: m.count, v: DETECT_VERSION, auto: {}, edit: {} }; if (store.v !== DETECT_VERSION) { store.v = DETECT_VERSION; store.auto = {}; }
     let ask = null; if (at === undefined && S.online) { ask = syncInfo(id, k); await Promise.race([ask, new Promise(r => setTimeout(r, 1200))]); if (k !== token) return; } else if (S.online) syncInfo(id, k);
-    const p = D.prog[id]; let start = at !== undefined ? at : p && !(p.fin && p.page >= m.count - 1) ? p.page || 0 : 0; start = Math.min(start, m.count - 1); const opened = start;
-    if (ask) ask.then(() => { const q = D.prog[id]; if (k === token && q && !q.dirty && q.page > n && n === opened && !(q.fin && q.page >= m.count - 1)) further(q.page); });
+    const p = D.prog[id]; let start = at !== undefined ? at : p && !(p.fin && p.page >= m.count - 1) ? p.page || 0 : 0; start = Math.min(start, m.count - 1); onScreen = true;
     goPage(start, p && p.page === start && at === undefined ? p.pi || 0 : 'first'); if (!D.set.hint) { D.set.hint = true; keep('set'); setTimeout(() => toast('Tap the sides to move, the middle for the menu, double tap to zoom', '', null, 4500), 700); }
   }
   async function syncInfo(id, k) { try { const { ahead } = await syncOne(id); const b = (await api('/reader/comics/' + id)).books; if (k !== token) return; next = b.next || null; if (ahead) further(ahead); } catch (e) { if (e.auth && k === token) toast('Signed out of Codex. Progress is kept on this phone.'); } }
-  function further(p) { toast('Another device is on page ' + (p + 1), 'Go there', () => goPage(p)); }
-  async function close(stay) { const id = pk; if (edit) stopEdit(); token++; pk = 0; flushAll(); for (const b of imgs.values()) b.close(); imgs = new Map(); m = null; slide = anim = null; shown = null; if (stay) { if (id && D.prog[id] && D.prog[id].dirty) syncOne(id).catch(() => {}); return; } box.hidden = true; $('#pages').hidden = true; $('#toast').hidden = true; native_screen(false); render(); if (id && D.prog[id] && D.prog[id].dirty) syncOne(id).then(() => { if ($('#reader').hidden) render(); }).catch(() => {}); }
+  function further(p) { // nothing is sent to Codex until one of these is chosen, or the reader passes that page
+    if (edit) { const k = token; return void setTimeout(() => { if (k === token) further(p); }, 1000); }
+    const id = pk, q = D.prog[id], pick = fn => () => { if (pk !== id) return; delete q.hold; fn(); };
+    sheet('Another device is on page ' + (p + 1), [act('Go to page ' + (p + 1), pick(() => { q.page = p; q.pi = 0; if (q.due === undefined) q.dirty = false; keep('prog'); goPage(p); }), 'on'), act('Stay on page ' + (n + 1), pick(() => { q.page = n; q.dirty = true; q.ts = Date.now(); q.seq = (q.seq || 0) + 1; keep('prog'); pushSoon(id); }))], 'Staying here replaces that page in Codex.');
+  }
+  async function close(stay) { const id = pk, q = D.prog[id], left = id && q && (q.dirty || q.hold !== undefined); if (edit) stopEdit(); token++; pk = 0; flushAll(); for (const b of imgs.values()) b.close(); imgs = new Map(); m = null; slide = anim = null; shown = null; if (stay) { if (left) syncOne(id).catch(() => {}); return; } box.hidden = true; $('#pages').hidden = true; $('#toast').hidden = true; native_screen(false); render(); if (left) syncOne(id).then(() => { if ($('#reader').hidden) render(); }).catch(tellBlocked); }
   function native_screen(on) { Native.screen(on, on && set().awake, on && set().volume); }
   function resize() { const w = innerWidth, h = innerHeight, d = Math.min(3, devicePixelRatio || 1); if (w !== W || h !== H || d !== dpr) { W = w; H = h; dpr = d; if (pk && cur() && zi > last()) zi = 0; cv.width = Math.round(w * d); cv.height = Math.round(h * d); } if (!pk || !cur()) return tick(); if (edit) return layoutEdit(); if (!zoomed && pi >= 0) settle(false); else { clampCam(cam, cur()); tick(); } }
   addEventListener('resize', resize);
@@ -215,5 +219,5 @@ const Reader = window.Reader = (() => {
   for (const k of ['pointerup', 'pointercancel']) $('#ed').addEventListener(k, e => { if (ep && e.pointerId === ep.id) { ep = null; if (edit && edit.kind === 'box' && !edit.page) frameEdit(); } });
 
   Bus.key = k => { if (!$('#sheet').hidden || !$('#pages').hidden) return; step(k === 'next' ? 1 : -1); };
-  return { open, close, resize, back() { if (edit) { stopEdit(); settle(true); } else close(); }, resumed() { native_screen(true); if (S.online && pk) syncInfo(pk, token); }, get pk() { return pk; }, get state() { return { n, pi, zi, talk: cur() ? lines() : [], zoomed, dim, cam: { ...cam }, base: { ...base }, panels: store && panelsOf(n), edited: !!(store && store.edit[n]), edit: edit && { ...edit } }; } };
+  return { open, close, resize, further, get shown() { return onScreen; }, back() { if (edit) { stopEdit(); settle(true); } else close(); }, resumed() { native_screen(true); if (S.online && pk) syncInfo(pk, token); }, get pk() { return pk; }, get state() { return { n, pi, zi, talk: cur() ? lines() : [], zoomed, dim, cam: { ...cam }, base: { ...base }, panels: store && panelsOf(n), edited: !!(store && store.edit[n]), edit: edit && { ...edit } }; } };
 })();
