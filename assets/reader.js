@@ -25,11 +25,24 @@ const Reader = window.Reader = (() => {
   const rect = () => { if (pi < 0) return FULL; const l = list(); return l[Math.max(0, Math.min(pi, l.length - 1))]; };
   const isFull = r => r[2] - r[0] > 0.985 && r[3] - r[1] > 0.985;
 
-  // ----- zoom in on dialogue. zi = 0 the whole panel, 1..count its balloons, count + 1 the whole panel again
+  // ----- zoom in on dialogue. zi = 0 the whole panel, 1..count its balloons (close ones together), count + 1 the whole panel again
   const BARELY = 1.2, spoken = i => panelsOf(i) || [FULL], sign = i => JSON.stringify([spoken(i), !!rtl()]);
   function lines() { // balloons to visit in this panel: only when framing it makes it less than 20% bigger than on the whole page
     if (!set().talk || !set().panel || pi < 0 || edit || !cur()) return []; const t = talk.get(n); if (!t || t.sign !== sign(n)) return [];
-    const r = rect(), s = whole(r).s; return !isFull(r) && s >= fit(FULL).s * BARELY ? [] : (t.b[Math.min(pi, t.b.length - 1)] || []).filter(b => closeUp(b).s > s * 1.15);
+    const r = rect(), s = whole(r).s; return !isFull(r) && s >= fit(FULL).s * BARELY ? [] : stops((t.b[Math.min(pi, t.b.length - 1)] || []).filter(b => closeUp(b).s > s * 1.15), s * 1.15);
+  }
+  function stops(bs, min) { // one view for balloons that can be read together, so it only moves when the next one is not clearly seen
+    const out = [], im = cur(), v = view(); let g = null;
+    for (const b of bs) {
+      const own = closeUp(b);
+      if (g) {
+        const u = [Math.min(g.r[0], b[0]), Math.min(g.r[1], b[1]), Math.max(g.r[2], b[2]), Math.max(g.r[3], b[3])], c = g.cam, hw = v.w / 2 / c.s, hh = v.h / 2 / c.s;
+        const seen = b[0] * im.width >= c.x - hw && b[2] * im.width <= c.x + hw && b[1] * im.height >= c.y - hh && b[3] * im.height <= c.y + hh, both = closeUp(u), least = Math.min(g.least, own.s);
+        if (seen || (both.s >= least * 0.8 && both.s > min)) { g.r = u; g.least = least; g.cam = seen ? clampCam({ x: (u[0] + u[2]) / 2 * im.width, y: (u[1] + u[3]) / 2 * im.height, s: c.s }, im) : both; continue; }
+      }
+      g = { r: b, cam: own, least: own.s }; out.push(g);
+    }
+    return out.map(q => Object.assign(q.cam, { r: q.r }));
   }
   const last = () => { const c = lines().length; return c ? c + 1 : 0; };
   const asked = new Map(); let hearing = null; // work in progress, by page
@@ -44,7 +57,7 @@ const Reader = window.Reader = (() => {
   const place = c => { const v = view(); return { ox: v.x + v.w / 2 - c.x * c.s, oy: v.y + v.h / 2 - c.y * c.s }; };
   const whole = r => fit(r, cur(), isFull(r) ? 1 : 0.97);
   function closeUp(b) { const c = fit(b, cur(), 0.88); c.s = Math.min(c.s, fit(FULL).s * 2.8); return clampCam(c, cur()); }
-  function target() { const b = zi ? lines()[zi - 1] : null; return b ? closeUp(b) : whole(rect()); }
+  function target() { const b = zi ? lines()[zi - 1] : null; return b ? { x: b.x, y: b.y, s: b.s } : whole(rect()); }
   function clampCam(c, im) { const v = view(); for (const [a, L, V] of [['x', im.width, v.w], ['y', im.height, v.h]]) { const half = V / 2 / c.s; if (L <= half * 2) c[a] = L / 2; else c[a] = Math.max(half, Math.min(L - half, c[a])); } return c; }
 
   function draw() {
@@ -167,7 +180,7 @@ const Reader = window.Reader = (() => {
     const sw = (label, sub, get, put, help) => { const b = el(`<button class="opt" role="switch" aria-checked="${!!get()}"><span>${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><i class="sw"></i></button>`); b.onclick = () => { put(!get()); b.setAttribute('aria-checked', !!get()); keep('set'); }; if (!help) return b; const d = el('<div class="helped"></div>'), q = el(`<button class="q" aria-label="About ${esc(label)}">?</button>`); q.onclick = () => explain(label, help); d.append(b, q); return d; };
     const o = D.set, dk = el(`<label class="opt"><span style="flex:0 0 40%">Darkness<small>Around the panel, ${o.dark}%</small></span><input type="range" min="0" max="100" value="${o.dark}" style="--p:${o.dark}%" aria-label="Darkness"></label>`), r = dk.querySelector('input'); r.oninput = () => { o.dark = +r.value; r.style.setProperty('--p', r.value + '%'); dk.querySelector('small').textContent = 'Around the panel, ' + r.value + '%'; keep('set'); tick(); };
     sheet('Options', [sw('Read panel by panel', '', () => o.panel, v => setPanel(v)), sw('Zoom in on dialogue', '', () => o.talk, v => { o.talk = v; zi = 0; settle(true); if (v) { listen(n); ahead(); } }, [
-      'A panel that barely grows when it is framed (less than 20% bigger than on the whole page, like one that already spans the page width), or a page shown as a single panel, comes out small and its text is hard to read. With this option Gutter reads it in steps: first the whole panel, then each speech balloon zoomed in, in reading order, and the whole panel again before moving on.',
+      'A panel that barely grows when it is framed (less than 20% bigger than on the whole page, like one that already spans the page width), or a page shown as a single panel, comes out small and its text is hard to read. With this option Gutter reads it in steps: first the whole panel, then the speech balloons zoomed in, in reading order, and the whole panel again before moving on. Balloons that can be read together share one stop.',
       'It only does this with panels that fit the screen badly and have balloons. The rest are shown as usual. Balloons are found on this phone, so an unusual one can be missed.']), dk, sw('Show the whole page first', 'Before its first panel', () => o.first, v => { o.first = v; }), sw('Manga direction', 'Right to left, this comic only', rtl, v => { D.rtl[pk] = v; keep('rtl'); store.auto = {}; keepPanels(); goPage(n); }), sw('Use the whole screen', 'Also behind the camera', () => o.whole, v => { o.whole = v; resize(); }), sw('Volume buttons turn panels', '', () => o.volume, v => { o.volume = v; native_screen(true); }), sw('Keep the screen on', '', () => o.awake, v => { o.awake = v; native_screen(true); })]); $('#shade').style.background = 'none';
   };
   new MutationObserver(() => { if ($('#shade').hidden) $('#shade').style.background = ''; }).observe($('#shade'), { attributes: true, attributeFilter: ['hidden'] });
