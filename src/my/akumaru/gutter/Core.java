@@ -16,7 +16,8 @@ public class Core {
     private final Thumb thumb;
     private volatile Events events;
     private final Map<String, String> cookies = new TreeMap<String, String>();
-    private volatile String server = "";
+    private volatile String server = "";              // the address in use, always one of the two below
+    private final String[] address = { "", "" };       // two ways to reach the same Codex, such as at home and outside. They share the sign in and all data
     private final Object cookieLock = new Object();
     private static final long CACHE_MAX = 700L * 1024 * 1024;
     private long written = 0;
@@ -28,8 +29,9 @@ public class Core {
         String s = readDoc("_session");
         if (s != null) for (String l : s.split("\n")) {
             int i = l.indexOf('='); if (i < 1) continue;
-            if (l.startsWith("server=")) server = l.substring(7); else cookies.put(l.substring(0, i), l.substring(i + 1));
+            if (l.startsWith("server=")) server = l.substring(7); else if (l.startsWith("address1=")) address[0] = l.substring(9); else if (l.startsWith("address2=")) address[1] = l.substring(9); else cookies.put(l.substring(0, i), l.substring(i + 1));
         }
+        if (address[0].length() == 0) address[0] = server; // saved by 1.3 or older
         new Thread(new Runnable() { public void run() { trimCache(); } }).start();
     }
     public void setEvents(Events e) { events = e; }
@@ -67,7 +69,8 @@ public class Core {
         return u;
     }
     public Res http(String method, String path, String body) throws IOException { return http(server, method, path, body, 20000); }
-    private Res http(String base, String method, String path, String body, int timeout) throws IOException {
+    private Res http(String base, String method, String path, String body, int timeout) throws IOException { return http(base, method, path, body, timeout, true); }
+    private Res http(String base, String method, String path, String body, int timeout, boolean keepCookies) throws IOException {
         if (base.length() == 0) throw new IOException("No server set");
         HttpURLConnection c = (HttpURLConnection) new URL(base + (path.startsWith("/opds/") ? "" : "/api/v4") + path).openConnection();
         c.setConnectTimeout(7000); c.setReadTimeout(timeout); c.setInstanceFollowRedirects(false);
@@ -89,7 +92,7 @@ public class Core {
         Res r = new Res(); r.status = c.getResponseCode(); r.type = c.getContentType() == null ? "" : c.getContentType();
         if (r.status >= 300 && r.status < 400) throw new IOException("The server redirects to " + c.getHeaderField("Location") + ". Use that address instead.");
         boolean changed = false;
-        for (Map.Entry<String, List<String>> h : c.getHeaderFields().entrySet()) if ("Set-Cookie".equalsIgnoreCase(h.getKey())) for (String v : h.getValue()) {
+        if (keepCookies) for (Map.Entry<String, List<String>> h : c.getHeaderFields().entrySet()) if ("Set-Cookie".equalsIgnoreCase(h.getKey())) for (String v : h.getValue()) {
             int e = v.indexOf('='), s = v.indexOf(';'); if (e < 1) continue; if (s < 0) s = v.length();
             String val = v.substring(e + 1, s), name = v.substring(0, e).trim();
             synchronized (cookieLock) { if (val.length() == 0 || val.equals("\"\"")) cookies.remove(name); else cookies.put(name, val); } changed = true;
@@ -107,7 +110,7 @@ public class Core {
         }
     }
     private void saveSession() throws IOException {
-        StringBuilder b = new StringBuilder("server=" + server + "\n");
+        StringBuilder b = new StringBuilder("server=" + server + "\naddress1=" + address[0] + "\naddress2=" + address[1] + "\n");
         synchronized (cookieLock) { for (Map.Entry<String, String> e : cookies.entrySet()) b.append(e.getKey()).append('=').append(e.getValue()).append('\n'); }
         writeDoc("_session", b.toString());
     }
@@ -125,12 +128,29 @@ public class Core {
             if (r.status >= 300) return "Codex refused the sign in (" + r.status + ").";
             Res p = http(base, "GET", "/auth/profile", null, 15000);
             if (p.status != 200) return "Signed in, but Codex did not keep the session (" + p.status + ").";
-            ok = true; server = base; saveSession(); return "";
+            ok = true; if (!base.equals(address[0]) && !base.equals(address[1])) address[second() ? 1 : 0] = base; server = base; saveSession(); return "";
         } finally { if (!ok) { synchronized (cookieLock) { cookies.clear(); cookies.putAll(old); } saveSession(); } }
     }
     public void logout() throws IOException {
         try { http("POST", "/auth/logout", "{}"); } catch (IOException e) { /* offline: just forget it here */ }
         synchronized (cookieLock) { cookies.clear(); } saveSession();
+    }
+    private boolean second() { return address[1].length() > 0 && server.equals(address[1]); }
+    /** "1 or 2, the one in use", then both addresses, one per line */
+    public String addresses() { return (second() ? 2 : 1) + "\n" + address[0] + "\n" + address[1]; }
+    public void use(int n) throws IOException { String to = address[n - 1]; if (to.length() == 0) throw new IOException("No address saved"); server = to; saveSession(); }
+    /** Saves the second address, or removes it when empty. Returns "" when saved, otherwise a message. Throws when it cannot be reached, then unchecked = true saves it anyway. */
+    public String setSecond(String url, boolean unchecked) throws IOException {
+        boolean using = second();
+        if (url.trim().length() == 0) { address[1] = ""; if (using) server = address[0]; saveSession(); return ""; }
+        String base = cleanUrl(url); new URL(base);
+        if (base.equals(address[0])) return "This is the same as the first address.";
+        if (!unchecked) { // only the same Codex knows this sign in, so that is the proof that comics and progress match
+            Res r = http(base, "GET", "/auth/profile", null, 15000, false); // a wrong server must not change the sign in
+            if (r.status == 401 || r.status == 403) return "This Codex does not know your sign in. Check that the address is for the same server.";
+            if (r.status != 200 || !new String(r.body, "UTF-8").contains("\"username\"")) return "This address does not answer like a Codex server.";
+        }
+        address[1] = base; if (using) server = base; saveSession(); return "";
     }
     static String quote(String s) {
         StringBuilder b = new StringBuilder("\"");
@@ -279,6 +299,9 @@ public class Core {
         if (op.equals("login")) { String[] u = b.split("\n", 2); return login(a, u[0], u.length > 1 ? u[1] : ""); }
         if (op.equals("logout")) { logout(); return ""; }
         if (op.equals("server")) return server;
+        if (op.equals("addresses")) return addresses();
+        if (op.equals("use")) { use(Integer.parseInt(a)); return ""; }
+        if (op.equals("second")) return setSecond(a, b.equals("unchecked"));
         if (op.equals("download")) { download(Integer.parseInt(a), Integer.parseInt(b)); return ""; }
         if (op.equals("remove")) { removeBook(Integer.parseInt(a)); return ""; }
         if (op.equals("books")) return bookList();

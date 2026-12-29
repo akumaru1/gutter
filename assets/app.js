@@ -128,8 +128,8 @@ function banner() {
 function go(tab) { S.tab = tab; render(); }
 let renderId = 0;
 async function render() {
-  const id = ++renderId, L = $('#lib'); $('#tabs').hidden = S.tab === 'login'; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-  if (S.tab === 'login') return login(L); if (S.tab === 'downloads') return downloads(L); if (S.tab === 'account') return account(L);
+  const id = ++renderId, L = $('#lib'); $('#tabs').hidden = S.tab === 'login'; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === (S.tab === 'address' ? 'account' : S.tab)));
+  if (S.tab === 'login') return login(L); if (S.tab === 'downloads') return downloads(L); if (S.tab === 'account') return account(L); if (S.tab === 'address') return address(L);
   const f = S.path[S.path.length - 1], key = f ? f.pk : 0, cached = await readJson('dir_' + key, null); if (id !== renderId) return;
   const single = d => !key && d.dirs.length === 1 && !d.books.length;
   if (cached && single(cached)) { S.root = cached.dirs[0]; S.path = [S.root]; return render(); }
@@ -175,9 +175,28 @@ function downloads(L) {
   L.append(el(`<p class="crumb">${ks.length} ${ks.length > 1 ? 'comics' : 'comic'}, ${size(ks.reduce((s, k) => s + (books[k].size || 0), 0))}</p>`));
   for (const k of ks) { const m = D.meta[k], r = el(`<div class="item" data-dl="${k}"><div class="cov">${cover(k, m.cv)}</div><span>${esc(m.title)}<small>${esc(dlText(k))}</small></span><button class="rb" aria-label="More">${icon('more')}</button></div>`); r.children[0].onclick = r.children[1].onclick = () => Reader.open(+k); r.children[2].onclick = () => comicMenu(m); L.append(r); }
 }
+// ---------- two addresses of the same Codex ----------
+const host = u => String(u || '').replace(/^https?:\/\//i, '');
+async function addresses() { const [on, ...l] = (await native('addresses')).split('\n'); return { on: +on, list: l }; }
+async function useAddress(i, url) {
+  try { await native('use', i); } catch (e) { toast('Could not switch. ' + e.message); return; }
+  S.online = true; authAt = 0; render(); toast('Now using ' + host(url)); checkUser().then(() => { native('resume'); syncAll(); }).catch(() => banner());
+}
+async function address(L) {
+  const { list } = await addresses(), had = list[1]; if (S.tab !== 'address') return; L.dataset.key = '';
+  L.innerHTML = `<div class="head"><button class="rb" aria-label="Back">${icon('back')}</button><h1>Second address</h1></div><p class="crumb">Another address for the same Codex server, such as one for outside your home. Your sign in, downloads and progress stay the same.</p><form><label class="f">Server address<input name="u" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://codex.example.com" value="${esc(had)}"></label><p class="err" role="alert"></p><button class="btn wide" style="margin-top:0">Save</button></form>`;
+  const f = L.querySelector('form'), er = L.querySelector('.err'), b = f.querySelector('.btn'); L.querySelector('.rb').onclick = () => go('account');
+  const done = t => { toast(t); if (S.tab === 'address') go('account'); };
+  if (had) { const x = el('<button class="btn ghost wide" type="button">Remove this address</button>'); x.onclick = async () => { await native('second', ''); authAt = 0; done('Second address removed'); }; f.after(x); }
+  f.onsubmit = async e => { e.preventDefault(); const u = f.u.value.trim(); er.textContent = ''; if (!u) { er.textContent = 'Fill in the address.'; return; } document.activeElement.blur(); b.disabled = true; b.textContent = 'Checking…';
+    let m = '', net = false; try { m = await native('second', u); } catch (x) { m = x.message; net = true; } b.disabled = false; b.textContent = 'Save'; if (!m) return done('Second address saved'); if (S.tab !== 'address') return; er.textContent = m;
+    if (net) sheet('Save without checking?', [act('Save anyway', async () => { try { const t = await native('second', u, 'unchecked'); if (t) er.textContent = t; else done('Second address saved'); } catch (x) { er.textContent = x.message; } })], m + ' An address for outside can be unreachable from your home Wi-Fi.'); };
+}
 async function account(L) {
-  const srv = await native('server'), n = waiting(); if (S.tab !== 'account') return; const by = Object.values(books).reduce((s, b) => s + (b.size || 0), 0);
-  L.innerHTML = `<div class="head"><h1>Account</h1></div><div class="item"><span>Codex server<small>${esc(srv)}</small></span></div><div class="item"><span>Signed in as<small>${esc(S.signed ? S.user || (await readJson('user', '')) || 'your account' : 'not signed in')}</small></span></div><div class="item"><span>Reading progress<small>${n ? n + ' waiting to sync' : 'All synced'}</small></span><button class="btn ghost" id="a-sync">Sync now</button></div><div class="item"><span>Downloads<small>${size(by)}</small></span></div><div class="item"><span>Temporary pages<small>Pages kept from streaming, up to 700 MB</small></span><button class="btn ghost" id="a-clear">Clear</button></div>`;
+  const ad = await addresses(), n = waiting(); if (S.tab !== 'account') return; const by = Object.values(books).reduce((s, b) => s + (b.size || 0), 0);
+  L.innerHTML = `<div class="head"><h1>Account</h1></div><h3>Server address</h3><div id="a-srv"></div><div class="item"><span>Signed in as<small>${esc(S.signed ? S.user || (await readJson('user', '')) || 'your account' : 'not signed in')}</small></span></div><div class="item"><span>Reading progress<small>${n ? n + ' waiting to sync' : 'All synced'}</small></span><button class="btn ghost" id="a-sync">Sync now</button></div><div class="item"><span>Downloads<small>${size(by)}</small></span></div><div class="item"><span>Temporary pages<small>Pages kept from streaming, up to 700 MB</small></span><button class="btn ghost" id="a-clear">Clear</button></div>`;
+  ad.list.forEach((u, i) => { if (!u) return; const on = i + 1 === ad.on, r = el(`<button class="srv ${on ? 'on' : ''}" aria-pressed="${on}"><span>${esc(host(u))}<small>${on ? 'In use' : 'Tap to switch'}</small></span>${on ? icon('ok') : ''}</button>`); if (!on) r.onclick = () => useAddress(i + 1, u); $('#a-srv').append(r); });
+  if (ad.list[0]) { const r = el(`<button class="btn ghost wide" style="margin:0 0 6px">${ad.list[1] ? 'Edit second address' : 'Add a second address'}</button>`); r.onclick = () => S.signed ? go('address') : toast('Sign in first'); $('#a-srv').append(r); }
   L.dataset.key = ''; banner(); $('#a-sync').onclick = () => syncAll(true); $('#a-clear').onclick = async () => { toast(size(+(await native('clearcache'))) + ' cleared'); };
   const b = el('<button class="btn ghost wide">Change server or sign in again</button>'), o = el('<button class="btn ghost wide">Sign out</button>'); b.onclick = () => go('login'); o.onclick = () => sheet('Sign out?', [act('Sign out', async () => { await native('logout'); authAt = 0; S.signed = false; go('login'); }, 'red')], n ? n + ' comics have progress that is not synced yet. It stays on this phone and syncs when you sign in again.' : 'Your downloads stay on this phone.'); L.append(b); if (S.signed) L.append(o);
 }
@@ -192,7 +211,7 @@ async function login(L) {
 }
 
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.tab === S.tab && S.tab === 'browse') { S.path = S.root ? [S.root] : []; $('#lib').scrollTop = 0; } go(b.dataset.tab); };
-Bus.back = () => { if (!$('#explain').hidden) $('#explain').hidden = true; else if (!$('#sheet').hidden) closeSheet(); else if (!$('#pages').hidden) $('#pages').hidden = true; else if (!$('#reader').hidden) Reader.back(); else if (S.tab === 'login' && S.signed) native('server').then(s => s ? go('browse') : Native.leave()); else if (S.tab !== 'browse') go('browse'); else if (!up()) Native.leave(); };
+Bus.back = () => { if (!$('#explain').hidden) $('#explain').hidden = true; else if (!$('#sheet').hidden) closeSheet(); else if (!$('#pages').hidden) $('#pages').hidden = true; else if (!$('#reader').hidden) Reader.back(); else if (S.tab === 'login' && S.signed) native('server').then(s => s ? go('browse') : Native.leave()); else if (S.tab === 'address') go('account'); else if (S.tab !== 'browse') go('browse'); else if (!up()) Native.leave(); };
 Bus.resume = () => { authAt = 0; syncAll(); if (window.Reader && Reader.pk) Reader.resumed(); };
 Bus.pause = () => { flushAll(); };
 setInterval(() => { if (waiting() && document.visibilityState === 'visible') syncAll(); }, 45000);
